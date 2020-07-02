@@ -1,5 +1,6 @@
 /* From LifxZoneStrip by VinzzB (https://github.com/VinzzB/LifxZoneStrip), GPL v3. See LICENSE. */
 
+#pragma once
 //
 //struct LifxTimestamp
 //{
@@ -71,11 +72,11 @@ union WaveFormPacket {
 };
 
 union lifxEeprom {
-  uint8_t raw[136];
+  char raw[136];
   struct {
-    char label[LifxBulbLabelLength] = "Arduino LED Strip";  //32 bytes
-    uint8_t location[LifxLocOrGroupSize]; // = guid + label //48 bytes
-    uint8_t group[LifxLocOrGroupSize];    // = guid + label //48 bytes
+    char label[LifxBulbLabelLength];  //32 bytes
+    char location[LifxLocOrGroupSize]; // = guid + label //48 bytes
+    char group[LifxLocOrGroupSize];    // = guid + label //48 bytes
     uint64_t grp_loc_updated_at;                            //8  bytes
   };
 };

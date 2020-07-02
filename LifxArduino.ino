@@ -8,42 +8,43 @@
  * Licensed under the GNU GPL v3, like the original. See LICENSE.
  */
 
-#include <ESP8266WiFi.h>
 #include <WiFiUdp.h>
 #include <Adafruit_NeoPixel.h>
+#include <EEPROM.h>
+#include <ESP8266WiFi.h>
 
 #include "color.h"
 #include "lifx.h"
 
+// LED settings (NeoPixel specific)
+const uint16_t led_count = 7; // Total LEDs in the strip
+const int led_pin = 14; // Arduino pin to output the strip
+Adafruit_NeoPixel strip(led_count, led_pin, NEO_GRB + NEO_KHZ800); // NeoPixel data structure
+
+// Zone settings (Z light specific)
+const uint8_t zone_count = 7; // Number of zones in the Lifx Z-light device
+const uint8_t leds_per_zone[zone_count] = {1, 1, 1, 1, 1, 1, 1};  // Number of LEDS in each zones, assume these add up to led_count
+HSBK zone_colors[zone_count]; // Color of each led using HSBK format
+							// HSBK is the Lifx color system - Hue, Saturation, Brightness, Kelvin
+// Vars for Lifx-Z effects
+unsigned long last_move_effect_time;
+uint32_t move_speed; // How fast the zones should rotate
+uint8_t  move_direction; // On for positive and off for negative
+uint16_t move_start_led = 0; // Where to start counting each zone, this shifts down the strip on each movement
+
+// Network settings (Lifx/Wifi specific)
+WiFiUDP Udp;
 const char *ssid = "YOUR_WIFI_SSID";
 const char *password = "YOUR_WIFI_PASSWORD";
-
-// LED settings
-const uint16_t led_count = 7;
-const int led_pin = 14;
-Adafruit_NeoPixel jewel(led_count, led_pin, NEO_GRB + NEO_KHZ800);
-HSBK led_colors[led_count];
-
-// Lifx bulb settings
-WiFiUDP Udp;
 unsigned char mac[6];
 lifxEeprom eeprom;										   //holds vars for label, location, group.
 uint16_t power_status = 0;								   //0 | 65535
 uint8_t site_mac[] = {0x4c, 0x49, 0x46, 0x58, 0x56, 0x32}; // spells out "LIFXV2" - version 2 of the app changes the site address to this...
 
-//vars for Lifx-Z effects. currently only 'move'.
-unsigned long last_move_effect_time;
-uint32_t move_speed;
-uint8_t  move_direction;
-uint16_t move_start_led = 0;
-
+// First we need to set up WiFi and initialize the LED strip
 void setup()
 {
 	Serial.begin(115200);
-	while (!Serial)
-	{
-		; /* wait for serial port to connect. Needed for native USB port only*/
-	}
 
 	// Connect to WiFi
 	Serial.println();
@@ -67,20 +68,60 @@ void setup()
 	Serial.print("Mac address: ");
 	Serial.println(WiFi.macAddress());
 
-	jewel.begin();
+	readEEPROM();
+	char tempvals[136] = {
+		0x41, 0x72, 0x64, 0x75, 0x69, 0x6e, 0x6f, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x90, 0xE5, 0xFE, 0x3F, 0x78, 0xE7, 0xFE, 
+		0x3F, 0xD0, 0xDA, 0xFF, 0x3F, 0x20, 0x00, 0x00, 0x00, 0x8F, 0x15, 0xBF, 0x6E, 0x97, 0x0F, 0xF2, 0xC2, 0xD2, 0xC7, 0x02, 0xC5, 0x48, 0xDA, 
+		0x45, 0x04, 0x41, 0x70, 0x61, 0x72, 0x74, 0x6D, 0x65, 0x6E, 0x74, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xB2, 0x8F, 0x8F, 0xB7, 0x98, 0xF1, 0xA8, 0xD9, 0x64, 0x81, 0x0D, 0xF3, 
+		0xD4, 0x91, 0xAA, 0x1A, 0x4F, 0x66, 0x66, 0x69, 0x63, 0x65, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+  	};
+	for(int i = 0; i < 136; i++)
+	{
+		eeprom.raw[i] = tempvals[i];
+		Serial.print(eeprom.raw[i], HEX);
+		Serial.print(" ");
+	}
+	Serial.println();
+	Serial.print("Label: ");
+	Serial.println(eeprom.label);
+	Serial.print("Location: ");
+	printLocOrGroup(eeprom.location);
+	Serial.println();      
+	Serial.print("Group: ");
+	printLocOrGroup(eeprom.group);
+	Serial.println(" ");
+
+	// Initialize the strip to off
+	strip.begin();
 	for (int i = 0; i < led_count; i++)
 	{
-		jewel.setPixelColor(i, 255, 255, 255);
+		strip.setPixelColor(i, 0, 0, 0);
 	}
-	jewel.show();
-	power_status = 65535;
+	strip.show();
+	power_status = 0;
 
 	Udp.begin(LifxPort);
 }
 
+// On each loop we should adjust the move effect if needed, then check for new requests
 void loop()
 {
 	LifxPacket request;
+
+	// If the light is on and moving and it's time to change it, then adjust move_start_led to set new zone colors
+	if(move_speed > 0 && power_status > 0 && millis() - last_move_effect_time >= (move_speed / led_count )) 
+	{
+		// Reset the timer
+		last_move_effect_time = millis();
+
+		// If move_direction, then add one otherwise subtract one, mod by led_count to wrap to each end of the strip
+		move_start_led = (move_direction ? move_start_led + 1 : move_start_led - 1) % led_count;
+		
+		// Adjust the zones based on movement
+		setZones(); 
+	}
 
 	// If there's UDP data available, handle that
 	uint16_t packetSize = Udp.parsePacket();
@@ -94,6 +135,89 @@ void loop()
 	}
 }
 
+// Adjust the strip based on each zone movement
+// Starting from move_start_led, set each zone to the correct color
+void setZones() 
+{
+	if (power_status)
+	{
+		uint16_t currentLED = move_start_led;
+		
+		// Loop over each zone
+		for(int currentZone = 0; currentZone < zone_count; currentZone++)
+		{
+			// Find the index of the last LED in the current zone
+			uint8_t endOfZone = currentLED + leds_per_zone[currentZone];
+			// Loop over every LED in that zone
+			for(currentLED; currentLED < endOfZone; currentLED++)
+			{
+				// Set the desired color to the current zone color
+				uint32_t ledColor = hsbk2rgb(zone_colors[currentZone]);
+				strip.setPixelColor(currentLED, ledColor);
+			}
+		}
+	} else { // Power is off, so strip should be off
+		for(int i = 0; i < led_count; i++)
+		{
+			uint32_t ledColor = strip.Color(0, 0, 0);
+			strip.setPixelColor(i, ledColor);
+		}
+	}
+	strip.show();
+}
+
+void printLocOrGroup(char data[])
+{
+	for(char x = 16; x < LifxLocOrGroupSize; x++)
+		Serial.write(data[x]);  
+}
+
+char eeprom_check[] = { 'L','I','F','X' };
+
+void readEEPROM() 
+{
+	Serial.println("Restoring bulb settings from EEPROM..:");
+	//read 136 bytes from eeprom and push into eeprom struct. (offset 4)     
+	//for(uint8_t x = 0; x < 140; x++) 
+	//{
+	//	uint8_t b = EEPROM.read(x);
+	//	if(x > 3) //push every byte beyond position 3 in struct
+	//		eeprom.raw[x-4] = b;
+	//	else if(b != eeprom_check[x]) //the first 4 bytes must spell LIFX
+	//	{
+	//		Serial.println("EEPROM does not contain LIFX settings.");
+	//		break; //if not, exit the loop.
+	//	}
+	//}
+
+	Serial.print("Label: ");
+	Serial.println(eeprom.label);
+	Serial.print("Location: ");
+	printLocOrGroup(eeprom.location);
+	Serial.println();      
+	Serial.print("Group: ");
+	printLocOrGroup(eeprom.group);
+	Serial.println();
+}
+
+void writeEEPROM() 
+{
+	Serial.print("Writing settings to EEPROM...");
+	//for(uint8_t x = 0; x < 4; x++)
+	//	EEPROM.put(x, eeprom_check[x]);
+	//for(uint8_t x = 4; x < 140; x++) 
+	//	EEPROM.put(x, eeprom.raw[x-4]);
+	//Serial.println("Done!");
+
+	Serial.print("eeprom: ");
+	for(int i = 0; i < 136; i++)
+	{
+		Serial.print(eeprom.raw[i], HEX);
+		Serial.print(" ");
+	}
+	Serial.println();
+}
+
 void handleRequest(LifxPacket &request)
 {
 	uint16_t i = 0;		 //global iterator used in this method for various stuff.
@@ -101,24 +225,19 @@ void handleRequest(LifxPacket &request)
 	response.source = request.source;
 	response.sequence = request.sequence;
 	//get lifx payload.
-	const size_t length = request.type == SET_EXTENDED_COLOR_ZONES ? 8 : request.data_size;
+	const unsigned long length = request.type == SET_EXTENDED_COLOR_ZONES ? 8 : request.data_size;
 	uint8_t *reqData = new uint8_t[length];
-	Udp.read((char *)reqData, request.type == SET_EXTENDED_COLOR_ZONES ? 8 : request.data_size);
+	Udp.read((char *)reqData, length);
 	uint8_t responseData[LifxMaximumPacketSize - LifxPacketSize]; //Lifx Payload for response
-	Serial.print("IN ");
-	printLifxPacket(request, reqData);
+	//Serial.print("IN ");
+	//printLifxPacket(request, reqData);
 
 	switch (request.type)
 	{
 		case /* 0x75 (117) */ SET_POWER_STATE:
 		{
 			power_status = word(reqData[1], reqData[0]); // 0 | 65535
-			for (int i = 0; i < led_count; i++)
-			{
-				uint32_t ledColor = power_status ? hsbk2rgb(led_colors[i]) : jewel.Color(0, 0, 0);
-				jewel.setPixelColor(i, ledColor);
-			}
-			jewel.show();
+			setZones();
 		}
 		case /* 0x74 (116) */ GET_POWER_STATE:
 		{
@@ -127,26 +246,42 @@ void handleRequest(LifxPacket &request)
 		}
 		case /* 0x66 (102) */ SET_LIGHT_STATE:
 		{
-			for(int i = 0; i < led_count; i++)
-			{
-				memcpy(&led_colors[i], reqData + 1, 8);
-				uint32_t ledColor = power_status ? hsbk2rgb(led_colors[i]) : jewel.Color(0, 0, 0);
-				jewel.setPixelColor(i, ledColor);
-			}
-			jewel.show();
-
+			for(int i = 0; i < zone_count; i++)
+				memcpy(&zone_colors[i], reqData + 1, 8);
+			setZones();
 		}
 		case /* 0x65 (101) */ GET_LIGHT_STATE:
 		{
 			sendLightStateResponse(request, response, responseData);
 			break;
 		}
+		case /* 0x1FC (508) */ SET_MULTIZONE_EFFECT: 
+		{
+			uint8_t move_enable = reqData[4];
+			if(move_enable) {
+				move_direction = reqData[31]; //effect.parameters[1];
+				memcpy(&move_speed,reqData + 7,4);       
+			} else {
+				move_speed = 0;
+				move_start_led = 0;
+			}
+		}
+		case /* 0x1FB (507) */ GET_MULTIZONE_EFFECT:
+		{
+			for(i = 0; i < 60; i++) 
+				responseData[i] = NULL_BYTE;
+			
+			responseData[4] = 0;
+			memcpy(responseData + 7, (void *) &move_speed, 4);
+			responseData[31] = 0;
+			return prepareAndSendPacket(request, response, STATE_MULTIZONE_EFFECT, responseData, 59); //0x1FD (509)
+		}
 		case /* 0x31 (49) */ SET_LOCATION:
 		{
-			//Serial.print("Location setting to ");
-			//Serial.println((char *) reqData);
 			memcpy(eeprom.location, reqData, LifxLocOrGroupSize);
 			memcpy(&eeprom.grp_loc_updated_at, reqData + 48, 8);
+			writeEEPROM();
+
 		}
 		case /* 0x30 (48) */ GET_LOCATION:
 		{
@@ -158,6 +293,7 @@ void handleRequest(LifxPacket &request)
 		{
 			memcpy(eeprom.group, reqData, LifxLocOrGroupSize);
 			memcpy(&eeprom.grp_loc_updated_at, reqData + 48, 8);
+			writeEEPROM();
 		}
 		case /* 0x34 (52) */ GET_GROUP:
 		{
@@ -168,6 +304,7 @@ void handleRequest(LifxPacket &request)
 		case /* 0x18 (24) */ SET_BULB_LABEL:
 		{
 			memcpy(&eeprom.label, &reqData, LifxBulbLabelLength);
+			writeEEPROM();
 		}
 		case /* 0x17 (23) */ GET_BULB_LABEL:
 		{
@@ -209,7 +346,31 @@ void handleRequest(LifxPacket &request)
 			writeUInt(responseData, 12, 20);
 			return prepareAndSendPacket(request, response, STATE_WIFI_INFO, responseData, 14); // 0x11 (17)
 		}
-	
+		case /* 510 */ SET_EXTENDED_COLOR_ZONES: 
+		{
+			uint16_t index = word(reqData[6], reqData[5]);
+			//get each HSBK value as stream and put it in the appropriate zone.
+			for(i = 0;i< reqData[7] ;i++)
+				Udp.read((char *) zone_colors[index + i].raw, 8);          
+			setZones(); 
+			if(request.ack_required)
+				return prepareAndSendPacket(request, response, LIFX_ACK, responseData, 0);      
+			if(!request.res_required)
+				break;      
+		}   
+		case /* 511 */ GET_EXTENDED_COLOR_ZONES: 
+		{
+			prepareResponse(response, STATE_EXTENDED_COLOR_ZONES, 5 + (8 * led_count));
+			writeUInt(responseData,0,led_count);
+			writeUInt(responseData,2,0); //index
+			responseData[4] = led_count; //colors_count
+			sendPacket(response, responseData, 5 , false);
+			//stream each hsbk zone value to client.
+			for(i = 0; i < zone_count; i++)
+				Udp.write(zone_colors[i].raw, 8);
+			Udp.endPacket();
+			break;
+		} 
 		case /* 0x36  */ 54:
 		{
 			//Unknown packet type. It has something to do with the Lifx cloud.Client asks bulb if it is attached to the cloud or not?
@@ -245,7 +406,7 @@ uint32_t hsbk2rgb(HSBK color)
 	}
 	uint8_t finalrgb[] = {0, 0, 0};
 	hsb2rgb(hue, sat, bri, finalrgb);
-	return jewel.Color(finalrgb[0], finalrgb[1], finalrgb[2]);
+	return strip.Color(finalrgb[0], finalrgb[1], finalrgb[2]);
 }
 
 /*
@@ -303,13 +464,13 @@ void sendPacket(LifxPacket &pkt, uint8_t responseData[], uint16_t data_size, boo
 	Udp.write(responseData, data_size);
 	if (finishPacket)
 		Udp.endPacket();
-	Serial.print("OUT ");
-	printLifxPacket(pkt, responseData);
+	//Serial.print("OUT ");
+	//printLifxPacket(pkt, responseData);
 }
 
 void sendLightStateResponse(LifxPacket &request, LifxPacket &response, uint8_t responseData[])
 {
-	memcpy(responseData, led_colors[0].raw, 8);
+	memcpy(responseData, zone_colors[0].raw, 8);
 	writeUInt(responseData, 8, NULL_BYTE);
 	writeUInt(responseData, 10, power_status);
 	uint8_t i = 0;
