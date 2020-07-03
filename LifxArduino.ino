@@ -93,14 +93,16 @@ void setup()
 	printLocOrGroup(eeprom.group);
 	Serial.println(" ");
 
-	// Initialize the strip to off
-	strip.begin();
-	for (int i = 0; i < led_count; i++)
-	{
-		strip.setPixelColor(i, 0, 0, 0);
-	}
-	strip.show();
-	power_status = 0;
+	// Initialize the strip
+	HSBK startingColor;
+	strip.begin();	// Initialize NeoPixel strip
+	startingColor.hue = 0;
+	startingColor.sat = 0;
+	startingColor.bri = 33930;	// Half brightness
+	startingColor.kel = 2500;	// Lifx setting called 'ultra warm'
+	for(int i = 0; i < zone_count; i++) zone_colors[i] = startingColor; // Set all LEDs to the default
+	power_status = 65535;	// Set the status to 'on'
+	setZones();	// Turn the strip on with the settings we just created
 
 	Udp.begin(LifxPort);
 }
