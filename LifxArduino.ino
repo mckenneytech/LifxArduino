@@ -8,10 +8,10 @@
  * Licensed under the GNU GPL v3, like the original. See LICENSE.
  */
 
+#include <ESP8266WiFi.h>
 #include <WiFiUdp.h>
 #include <Adafruit_NeoPixel.h>
 #include <EEPROM.h>
-#include <ESP8266WiFi.h>
 
 #include "color.h"
 #include "lifx.h"
