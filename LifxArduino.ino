@@ -17,18 +17,18 @@
 #include "lifx.h"
 
 // LED settings (NeoPixel specific)
-const uint16_t led_count = 7; // Total LEDs in the strip
+const uint16_t led_count = 300; // Total LEDs in the strip
 const int led_pin = 14; // Arduino pin to output the strip
 Adafruit_NeoPixel strip(led_count, led_pin, NEO_GRB + NEO_KHZ800); // NeoPixel data structure
 
 // Zone settings (Z light specific)
-const uint8_t zone_count = 7; // Number of zones in the Lifx Z-light device
-const uint8_t leds_per_zone[zone_count] = {1, 1, 1, 1, 1, 1, 1};  // Number of LEDS in each zones, assume these add up to led_count
+const uint8_t zone_count = 32; // Number of zones in the Lifx Z-light device
+const uint8_t leds_per_zone[zone_count] = {9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10};  // Number of LEDS in each zones, assume these add up to led_count
 HSBK zone_colors[zone_count]; // Color of each led using HSBK format
 							// HSBK is the Lifx color system - Hue, Saturation, Brightness, Kelvin
 // Vars for Lifx-Z effects
 unsigned long last_move_effect_time;
-uint32_t move_speed; // How fast the zones should rotate
+uint32_t move_speed = 0; // How fast the zones should rotate
 uint8_t  move_direction; // On for positive and off for negative
 uint16_t move_start_led = 0; // Where to start counting each zone, this shifts down the strip on each movement
 
@@ -231,8 +231,8 @@ void handleRequest(LifxPacket &request)
 	uint8_t *reqData = new uint8_t[length];
 	Udp.read((char *)reqData, length);
 	uint8_t responseData[LifxMaximumPacketSize - LifxPacketSize]; //Lifx Payload for response
-	//Serial.print("IN ");
-	//printLifxPacket(request, reqData);
+	Serial.print("IN ");
+	printLifxPacket(request, reqData);
 
 	switch (request.type)
 	{
@@ -362,10 +362,10 @@ void handleRequest(LifxPacket &request)
 		}   
 		case /* 511 */ GET_EXTENDED_COLOR_ZONES: 
 		{
-			prepareResponse(response, STATE_EXTENDED_COLOR_ZONES, 5 + (8 * led_count));
-			writeUInt(responseData,0,led_count);
+			prepareResponse(response, STATE_EXTENDED_COLOR_ZONES, 5 + (8 * zone_count));
+			writeUInt(responseData,0,zone_count);
 			writeUInt(responseData,2,0); //index
-			responseData[4] = led_count; //colors_count
+			responseData[4] = zone_count; //colors_count
 			sendPacket(response, responseData, 5 , false);
 			//stream each hsbk zone value to client.
 			for(i = 0; i < zone_count; i++)
@@ -466,8 +466,8 @@ void sendPacket(LifxPacket &pkt, uint8_t responseData[], uint16_t data_size, boo
 	Udp.write(responseData, data_size);
 	if (finishPacket)
 		Udp.endPacket();
-	//Serial.print("OUT ");
-	//printLifxPacket(pkt, responseData);
+	Serial.print("OUT ");
+	printLifxPacket(pkt, responseData);
 }
 
 void sendLightStateResponse(LifxPacket &request, LifxPacket &response, uint8_t responseData[])
